@@ -1,0 +1,106 @@
+---
+# Lightweight Tailscale proxy that publishes the in-cluster agent-idp service
+# onto your tailnet over HTTPS — WITHOUT requiring a pre-created OAuth client.
+#
+# On first start (no TS_AUTHKEY) the container prints a login URL in its logs.
+# Click it once to authorize this node onto your tailnet; it then serves the
+# agent-idp service at https://agent-idp.<your-tailnet>.ts.net, reachable ONLY
+# from devices on your tailnet. Node state is persisted in the `tailscale-state`
+# Secret so restarts do not require re-auth.
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: agent-idp-ts-proxy
+  namespace: agent-idp
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: agent-idp-ts-proxy
+  namespace: agent-idp
+rules:
+  - apiGroups: [""]
+    resources: ["secrets"]
+    verbs: ["get", "list", "watch", "create", "update", "patch"]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: agent-idp-ts-proxy
+  namespace: agent-idp
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: Role
+  name: agent-idp-ts-proxy
+subjects:
+  - kind: ServiceAccount
+    name: agent-idp-ts-proxy
+    namespace: agent-idp
+---
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: agent-idp-ts-serve
+  namespace: agent-idp
+data:
+  # Raw TCP forward on port 80 -> the in-cluster agent-idp service.
+  # Works without tailnet HTTPS certs; traffic is WireGuard-encrypted on the tailnet.
+  # To upgrade to HTTPS later: enable HTTPS certs for your tailnet
+  # (https://tailscale.com/kb/1153) and switch this to the HTTPS/Web form.
+  serve.json: |
+    {
+      "TCP": {
+        "80": { "TCPForward": "agent-idp.agent-idp.svc.cluster.local:80" }
+      }
+    }
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: agent-idp-ts-proxy
+  namespace: agent-idp
+  labels:
+    app: agent-idp-ts-proxy
+spec:
+  replicas: 1
+  strategy:
+    type: Recreate
+  selector:
+    matchLabels:
+      app: agent-idp-ts-proxy
+  template:
+    metadata:
+      labels:
+        app: agent-idp-ts-proxy
+    spec:
+      serviceAccountName: agent-idp-ts-proxy
+      containers:
+        - name: tailscale
+          image: tailscale/tailscale:stable
+          env:
+            - name: TS_USERSPACE
+              value: "true"
+            - name: TS_KUBE_SECRET
+              value: tailscale-state
+            - name: TS_HOSTNAME
+              value: agent-idp
+            - name: TS_SERVE_CONFIG
+              value: /etc/tsconfig/serve.json
+            - name: POD_UID
+              valueFrom:
+                fieldRef:
+                  fieldPath: metadata.uid
+          volumeMounts:
+            - name: serve-config
+              mountPath: /etc/tsconfig
+              readOnly: true
+          resources:
+            requests:
+              cpu: 50m
+              memory: 64Mi
+            limits:
+              memory: 128Mi
+      volumes:
+        - name: serve-config
+          configMap:
+            name: agent-idp-ts-serve

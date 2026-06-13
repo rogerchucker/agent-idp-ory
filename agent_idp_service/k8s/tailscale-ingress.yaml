@@ -1,0 +1,24 @@
+---
+# Exposes the agent-idp ClusterIP service onto your Tailscale tailnet ONLY.
+# Requires the Tailscale Kubernetes Operator to be installed first
+# (see k8s/README-deploy.md). The operator provisions a tailnet-internal
+# proxy + HTTPS cert; the service gets a MagicDNS name (e.g. https://agent-idp.<tailnet>.ts.net).
+#
+# Nothing here creates a public IP or a DigitalOcean LoadBalancer — the only
+# way to reach the service is from a device authenticated to your tailnet.
+apiVersion: networking.k8s.io/v1
+kind: Ingress
+metadata:
+  name: agent-idp
+  namespace: agent-idp
+spec:
+  ingressClassName: tailscale
+  defaultBackend:
+    service:
+      name: agent-idp
+      port:
+        number: 80
+  tls:
+    # MagicDNS hostname for the tailnet device; cert issued automatically.
+    - hosts:
+        - agent-idp

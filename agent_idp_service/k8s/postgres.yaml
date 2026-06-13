@@ -1,0 +1,93 @@
+---
+# Persistent volume backed by DigitalOcean block storage.
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata:
+  name: agent-idp-postgres-data
+  namespace: agent-idp
+spec:
+  accessModes:
+    - ReadWriteOnce
+  storageClassName: do-block-storage
+  resources:
+    requests:
+      storage: 5Gi
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: agent-idp-postgres
+  namespace: agent-idp
+  labels:
+    app: agent-idp-postgres
+spec:
+  replicas: 1
+  strategy:
+    type: Recreate
+  selector:
+    matchLabels:
+      app: agent-idp-postgres
+  template:
+    metadata:
+      labels:
+        app: agent-idp-postgres
+    spec:
+      securityContext:
+        fsGroup: 999
+      containers:
+        - name: postgres
+          image: postgres:16
+          ports:
+            - containerPort: 5432
+              name: postgres
+          env:
+            - name: POSTGRES_DB
+              value: agent_idp
+            - name: POSTGRES_USER
+              value: agent_idp
+            - name: POSTGRES_PASSWORD
+              valueFrom:
+                secretKeyRef:
+                  name: agent-idp-secrets
+                  key: POSTGRES_PASSWORD
+            # Keep PGDATA in a subdir so the PVC mount root (lost+found) doesn't clash.
+            - name: PGDATA
+              value: /var/lib/postgresql/data/pgdata
+          volumeMounts:
+            - name: data
+              mountPath: /var/lib/postgresql/data
+          readinessProbe:
+            exec:
+              command: ["pg_isready", "-U", "agent_idp", "-d", "agent_idp"]
+            initialDelaySeconds: 10
+            periodSeconds: 5
+            timeoutSeconds: 5
+          livenessProbe:
+            exec:
+              command: ["pg_isready", "-U", "agent_idp", "-d", "agent_idp"]
+            initialDelaySeconds: 30
+            periodSeconds: 15
+            timeoutSeconds: 5
+          resources:
+            requests:
+              cpu: 100m
+              memory: 256Mi
+            limits:
+              memory: 512Mi
+      volumes:
+        - name: data
+          persistentVolumeClaim:
+            claimName: agent-idp-postgres-data
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: agent-idp-postgres
+  namespace: agent-idp
+spec:
+  selector:
+    app: agent-idp-postgres
+  ports:
+    - port: 5432
+      targetPort: 5432
+  clusterIP: None

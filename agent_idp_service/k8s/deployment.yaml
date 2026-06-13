@@ -1,0 +1,96 @@
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: agent-idp
+  namespace: agent-idp
+  labels:
+    app: agent-idp
+spec:
+  replicas: 2
+  selector:
+    matchLabels:
+      app: agent-idp
+  template:
+    metadata:
+      labels:
+        app: agent-idp
+    spec:
+      imagePullSecrets:
+        - name: registry-raj-agent-idp
+      securityContext:
+        runAsNonRoot: false
+      containers:
+        - name: agent-idp
+          image: registry.digitalocean.com/raj-agent-idp/agent-idp:0.2.0
+          imagePullPolicy: IfNotPresent
+          ports:
+            - containerPort: 7001
+              name: http
+          env:
+            - name: APP_ENV
+              value: production
+            - name: LOG_LEVEL
+              value: INFO
+            - name: AGENT_IDP_ISSUER
+              value: https://idp.agent-idp.svc.cluster.local
+            - name: DATABASE_URL
+              valueFrom:
+                secretKeyRef:
+                  name: agent-idp-secrets
+                  key: DATABASE_URL
+            - name: ADMIN_API_KEY
+              valueFrom:
+                secretKeyRef:
+                  name: agent-idp-secrets
+                  key: ADMIN_API_KEY
+            - name: INTERNAL_API_KEY
+              valueFrom:
+                secretKeyRef:
+                  name: agent-idp-secrets
+                  key: INTERNAL_API_KEY
+            - name: AGENT_IDP_SIGNING_KEY_PEM
+              valueFrom:
+                secretKeyRef:
+                  name: agent-idp-secrets
+                  key: AGENT_IDP_SIGNING_KEY_PEM
+          startupProbe:
+            httpGet:
+              path: /readyz
+              port: 7001
+            failureThreshold: 30
+            periodSeconds: 3
+          readinessProbe:
+            httpGet:
+              path: /readyz
+              port: 7001
+            periodSeconds: 10
+            timeoutSeconds: 5
+          livenessProbe:
+            httpGet:
+              path: /healthz
+              port: 7001
+            periodSeconds: 20
+            timeoutSeconds: 5
+          resources:
+            requests:
+              cpu: 100m
+              memory: 192Mi
+            limits:
+              memory: 384Mi
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: agent-idp
+  namespace: agent-idp
+  labels:
+    app: agent-idp
+spec:
+  type: ClusterIP
+  selector:
+    app: agent-idp
+  ports:
+    - name: http
+      port: 80
+      targetPort: 7001
