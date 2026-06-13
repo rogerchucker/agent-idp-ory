@@ -37,6 +37,7 @@ Skill access control (OIDC CIBA — see `SKILL-ACCESS.md`):
 
 - `POST /skills` (admin key) — register a skill + approval tier
 - `GET /skills` (admin key)
+- `DELETE /skills/{skill_id}` (admin key) — remove a skill from the registry
 - `POST /bc-authorize` (internal key) — CIBA back-channel authorize
 - `POST /token` (internal key) — CIBA token poll
 - `POST /introspect` (internal key) — skill-token introspection

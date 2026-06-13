@@ -53,6 +53,7 @@ class StoreProtocol(Protocol):
     def upsert_skill(self, skill: dict[str, Any]) -> dict[str, Any]: ...
     def get_skill(self, skill_id: str) -> dict[str, Any] | None: ...
     def list_skills(self) -> list[dict[str, Any]]: ...
+    def delete_skill(self, skill_id: str) -> bool: ...
     def create_ciba_request(self, request: dict[str, Any]) -> dict[str, Any]: ...
     def get_ciba_request(self, auth_req_id: str) -> dict[str, Any] | None: ...
     def update_ciba_request(self, auth_req_id: str, updates: dict[str, Any]) -> dict[str, Any] | None: ...
@@ -463,6 +464,24 @@ def create_app(
     @app.get("/skills")
     def list_skills(_: None = Depends(require_admin_api_key)) -> dict[str, Any]:
         return {"skills": app.state.store.list_skills()}
+
+    @app.delete("/skills/{skill_id}")
+    def delete_skill(skill_id: str, _: None = Depends(require_admin_api_key)) -> dict[str, str]:
+        # Removes the skill from the registry. Existing grants are unaffected
+        # (introspection validates the grant, not the registry); new
+        # /bc-authorize for this skill will fail closed with skill_not_registered.
+        if not app.state.store.delete_skill(skill_id):
+            raise HTTPException(status_code=404, detail="skill_not_registered")
+        _audit(
+            trace_id=f"trace-skill-delete-{int(time.time())}",
+            session_id=f"skill-delete-{skill_id}",
+            agent_id="admin",
+            decision="allow",
+            action="skill.delete",
+            resource=f"skill:{skill_id}",
+            detail={"kind": "skill_deleted"},
+        )
+        return {"status": "deleted"}
 
     @app.post("/bc-authorize", response_model=BackchannelAuthorizeResponse)
     def backchannel_authorize(

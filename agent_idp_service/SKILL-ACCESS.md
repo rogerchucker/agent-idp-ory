@@ -43,6 +43,8 @@ Token shape is documented in [`../JWT.md`](../JWT.md).
 - `POST /skills` — register/update a skill: `{skill_id, tier, current_version, origin_ref?, description?}`.
   Tiers: `public`, `read-only`, `guarded`, `restricted` (default `guarded` = deny-by-default).
 - `GET /skills` — list registered skills.
+- `DELETE /skills/{skill_id}` — remove a skill from the registry (404 if absent).
+  Existing grants are unaffected; new `/bc-authorize` for it fails closed.
 
 ### CIBA (internal runtime — `x-internal-api-key`)
 - `POST /bc-authorize` — `{scope, login_hint, binding_message?, reason?, dpop_jkt?}`.

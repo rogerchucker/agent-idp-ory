@@ -72,7 +72,7 @@ When `APP_ENV=production`, these env vars must be set:
 - `/grants`
 - `/grants/revoke`
 - `/audit/events`
-- `/skills` (register/list)
+- `/skills` (register/list/delete)
 - `/admin/pending-approvals`
 - `/admin/approvals/{auth_req_id}/approve`
 - `/admin/approvals/{auth_req_id}/deny`

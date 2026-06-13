@@ -158,6 +158,15 @@ class SqlStore:
             rows = db.execute(select(SkillRow)).scalars().all()
             return [self._load(row.payload) for row in rows]
 
+    def delete_skill(self, skill_id: str) -> bool:
+        with self.session_local() as db:
+            row = db.get(SkillRow, skill_id)
+            if not row:
+                return False
+            db.delete(row)
+            db.commit()
+            return True
+
     # ----------------------------------------------------------- ciba requests
     def create_ciba_request(self, request: dict[str, Any]) -> dict[str, Any]:
         with self.session_local() as db:

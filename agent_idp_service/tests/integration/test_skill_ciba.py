@@ -54,6 +54,19 @@ def test_register_and_list_skill(client, allowlist):
     assert any(s["skill_id"] == "pci-k8s-runbooks" and s["tier"] == "read-only" for s in listing)
 
 
+def test_delete_skill(client, allowlist):
+    _register_skill(client, skill_id="throwaway", tier="public")
+    assert any(s["skill_id"] == "throwaway" for s in client.get("/skills").json()["skills"])
+
+    resp = client.delete("/skills/throwaway")
+    assert resp.status_code == 200 and resp.json()["status"] == "deleted"
+    assert not any(s["skill_id"] == "throwaway" for s in client.get("/skills").json()["skills"])
+
+    # Deleting again is a 404, and authorizing the deleted skill now fails closed.
+    assert client.delete("/skills/throwaway").status_code == 404
+    assert _bc_authorize(client, scope="skill:throwaway:read").status_code == 404
+
+
 def test_invalid_scope_rejected(client, allowlist):
     _register_skill(client)
     assert _bc_authorize(client, scope="not-a-skill-scope").status_code == 400

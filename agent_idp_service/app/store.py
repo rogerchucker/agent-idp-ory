@@ -133,6 +133,14 @@ class JsonStore:
     def list_skills(self) -> list[dict[str, Any]]:
         return list(self.state.skills.values())
 
+    def delete_skill(self, skill_id: str) -> bool:
+        with self._lock:
+            if skill_id not in self.state.skills:
+                return False
+            del self.state.skills[skill_id]
+            self._persist_state(self.state)
+            return True
+
     # ----------------------------------------------------------- ciba requests
     def create_ciba_request(self, request: dict[str, Any]) -> dict[str, Any]:
         with self._lock:

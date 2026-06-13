@@ -21,6 +21,9 @@ def test_sqlstore_skill_roundtrip(sql_store):
     sql_store.upsert_skill({"skill_id": "s1", "tier": "read-only", "current_version": "1.1.0", "created_at": 1})
     assert sql_store.get_skill("s1")["tier"] == "read-only"  # upsert overwrites
     assert {s["skill_id"] for s in sql_store.list_skills()} == {"s1"}
+    assert sql_store.delete_skill("s1") is True
+    assert sql_store.get_skill("s1") is None
+    assert sql_store.delete_skill("s1") is False  # already gone
 
 
 def test_sqlstore_ciba_roundtrip_and_filter(sql_store):
