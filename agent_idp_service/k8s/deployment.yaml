@@ -22,7 +22,7 @@ spec:
         runAsNonRoot: false
       containers:
         - name: agent-idp
-          image: registry.digitalocean.com/raj-agent-idp/agent-idp:0.3.0
+          image: registry.digitalocean.com/raj-agent-idp/agent-idp:0.4.0
           imagePullPolicy: IfNotPresent
           ports:
             - containerPort: 7001
