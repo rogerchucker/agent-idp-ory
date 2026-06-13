@@ -29,3 +29,7 @@ agent_idp_service/data/
 # Lock contention from local tools
 *.sqlite
 *.db
+
+# Local deploy secrets (never commit)
+.deploy-secrets.local.env
+*.local.env

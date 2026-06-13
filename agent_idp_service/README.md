@@ -11,7 +11,8 @@ Production-ready baseline implementation of the Agent IdP design from `/Users/ra
 5. Gateway enforcement with replay protection and presenter (`azp`) checks
 6. Audit event trail
 7. OPA integration hook with local fallback policy
-8. Production hardening:
+8. Skill access control (OIDC CIBA) — Authorization Server/PDP for the Skill Gateway (see `SKILL-ACCESS.md`)
+9. Production hardening:
 - API key enforcement for admin/internal APIs
 - Security headers and request IDs
 - Production config validation (fails fast if secrets/DB are missing)
@@ -31,6 +32,18 @@ Production-ready baseline implementation of the Agent IdP design from `/Users/ra
 - `POST /capabilities/mint` (internal key)
 - `POST /gateway/execute` (internal key)
 - `GET /audit/events` (admin key)
+
+Skill access control (OIDC CIBA — see `SKILL-ACCESS.md`):
+
+- `POST /skills` (admin key) — register a skill + approval tier
+- `GET /skills` (admin key)
+- `POST /bc-authorize` (internal key) — CIBA back-channel authorize
+- `POST /token` (internal key) — CIBA token poll
+- `POST /introspect` (internal key) — skill-token introspection
+- `GET /admin/pending-approvals` (admin key)
+- `POST /admin/approvals/{auth_req_id}/approve` (admin key)
+- `POST /admin/approvals/{auth_req_id}/deny` (admin key)
+- `POST /skill-grants/{grant_id}/revoke` (admin key)
 
 ### Agent registration metadata
 

@@ -98,6 +98,60 @@ class RevokeRequest(BaseModel):
     jti: str | None = None
 
 
+# --------------------------------------------------------------------------- #
+# Skill access control (OIDC CIBA) — Authorization Server for the Skill Gateway.
+# Implements the agent-idp side of pci-k8s-runbooks-platform/skill-access-control
+# (DESIGN.md §5–§10). A Skill is a protected resource addressed as
+# `skill:<id>` with actions read|use; each skill carries an approval tier.
+# --------------------------------------------------------------------------- #
+
+SkillTier = Literal["public", "read-only", "guarded", "restricted"]
+
+
+class SkillRegister(BaseModel):
+    skill_id: str
+    tier: SkillTier = "guarded"
+    current_version: str = "0"
+    origin_ref: str | None = None
+    description: str | None = None
+
+
+class Skill(SkillRegister):
+    created_at: int
+
+
+class BackchannelAuthorizeRequest(BaseModel):
+    # CIBA back-channel authorization request (DESIGN.md §6 step 1).
+    scope: str  # e.g. "skill:pci-k8s-runbooks:read"
+    login_hint: str  # requesting agent subject, e.g. system:serviceaccount:agent-requester:requester
+    binding_message: str | None = None
+    reason: str | None = None
+    # Optional DPoP key thumbprint (RFC 9449 `jkt`) → embedded as `cnf.jkt` for
+    # sender-constraint. Full proof verification is a gateway concern (DESIGN P4).
+    dpop_jkt: str | None = None
+    trace_id: str | None = None
+
+
+class BackchannelAuthorizeResponse(BaseModel):
+    auth_req_id: str
+    expires_in: int
+    interval: int
+
+
+class CibaTokenRequest(BaseModel):
+    grant_type: Literal["urn:openid:params:grant-type:ciba"] = "urn:openid:params:grant-type:ciba"
+    auth_req_id: str
+
+
+class ApprovalDecisionRequest(BaseModel):
+    decided_by: str
+    reason: str | None = None
+
+
+class IntrospectRequest(BaseModel):
+    token: str
+
+
 class AuditEvent(BaseModel):
     event_id: str
     timestamp: int

@@ -55,3 +55,35 @@ Payload:
     "cost_budget": 100
   }
 }
+
+---
+
+Skill-access JWT (CIBA → Skill Gateway):
+
+Issued by `POST /token` after CIBA approval; consumed by the Skill Gateway PEP
+(`pci-k8s-runbooks-platform/skill-access-control`, DESIGN.md §7). Short-lived,
+audience-bound to the gateway, never usable against the cluster API. Signed with
+the same EdDSA key and verified via `/.well-known/jwks.json`.
+
+Header:
+
+{
+  "alg": "EdDSA",
+  "kid": "cap-key-2026-01",
+  "typ": "JWT"
+}
+Payload:
+
+{
+  "iss": "https://idp.yourdomain.com",
+  "sub": "system:serviceaccount:agent-requester:requester",  // ServiceAccount identity
+  "aud": "skill-gateway",                       // audience-bound to the PEP only
+  "scope": "skill:pci-k8s-runbooks:read",       // one skill + action, no wildcards
+  "grant_id": "skill-grant-...",                // join key for introspection / revocation
+  "cnf": { "jkt": "<DPoP key thumbprint>" },    // optional sender-constraint (RFC 9449)
+  "jti": "...",                                 // unique token id
+  "iat": 1739630000,
+  "nbf": 1739630000,
+  "exp": 1739630600,                            // <= 10 min (SKILL_TOKEN_TTL_SECONDS)
+  "token_type": "skill_access"
+}

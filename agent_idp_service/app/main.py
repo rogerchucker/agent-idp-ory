@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import logging
+import re
 import time
 import uuid
 from contextlib import asynccontextmanager
@@ -11,7 +12,22 @@ from fastapi.responses import JSONResponse
 
 from .config import SETTINGS
 from .db_store import SqlStore
-from .models import Agent, AttestationInput, CapabilityMintRequest, ExecuteRequest, Grant, GrantCreate, RevokeRequest
+from .models import (
+    Agent,
+    ApprovalDecisionRequest,
+    AttestationInput,
+    BackchannelAuthorizeRequest,
+    BackchannelAuthorizeResponse,
+    CapabilityMintRequest,
+    CibaTokenRequest,
+    ExecuteRequest,
+    Grant,
+    GrantCreate,
+    IntrospectRequest,
+    RevokeRequest,
+    Skill,
+    SkillRegister,
+)
 from .policy import PolicyEngine
 from .security import TokenService
 from .store import JsonStore
@@ -33,12 +49,34 @@ class StoreProtocol(Protocol):
     def append_audit(self, event: dict[str, Any]) -> None: ...
     def list_audit(self, limit: int = 100) -> list[dict[str, Any]]: ...
     def cleanup(self, now_ts: int) -> None: ...
+    # Skill access control (CIBA) — see app.models skill section.
+    def upsert_skill(self, skill: dict[str, Any]) -> dict[str, Any]: ...
+    def get_skill(self, skill_id: str) -> dict[str, Any] | None: ...
+    def list_skills(self) -> list[dict[str, Any]]: ...
+    def create_ciba_request(self, request: dict[str, Any]) -> dict[str, Any]: ...
+    def get_ciba_request(self, auth_req_id: str) -> dict[str, Any] | None: ...
+    def update_ciba_request(self, auth_req_id: str, updates: dict[str, Any]) -> dict[str, Any] | None: ...
+    def list_ciba_requests(self, status: str | None = None) -> list[dict[str, Any]]: ...
+    def create_skill_grant(self, grant: dict[str, Any]) -> dict[str, Any]: ...
+    def get_skill_grant(self, grant_id: str) -> dict[str, Any] | None: ...
+    def update_skill_grant(self, grant_id: str, updates: dict[str, Any]) -> dict[str, Any] | None: ...
 
 
 def _default_store() -> StoreProtocol:
     if SETTINGS.database_url:
         return SqlStore(SETTINGS.database_url)
     return JsonStore()
+
+
+_SKILL_SCOPE_RE = re.compile(r"^skill:(?P<skill_id>[a-z0-9][a-z0-9-]{0,63}):(?P<action>read|use)$")
+
+
+def _parse_skill_scope(scope: str) -> tuple[str, str]:
+    """Parse a single `skill:<id>:<action>` scope. Raises HTTPException on bad input."""
+    match = _SKILL_SCOPE_RE.match((scope or "").strip())
+    if not match:
+        raise HTTPException(status_code=400, detail="invalid_scope")
+    return match.group("skill_id"), match.group("action")
 
 
 def create_app(
@@ -405,6 +443,267 @@ def create_app(
     @app.get("/audit/events")
     def list_events(limit: int = Query(default=100, ge=1, le=1000), _: None = Depends(require_admin_api_key)) -> dict[str, Any]:
         return {"events": app.state.store.list_audit(limit=limit)}
+
+    # --------------------------------------------------------------------- #
+    # Skill access control (OIDC CIBA) — Authorization Server + PDP for the
+    # Skill Gateway PEP. See pci-k8s-runbooks-platform/skill-access-control
+    # DESIGN.md §5–§10. agent-idp owns the skill registry, the back-channel
+    # approval flow, the grant store, and skill-access token minting; the
+    # gateway verifies those tokens against /.well-known/jwks.json.
+    # --------------------------------------------------------------------- #
+
+    @app.post("/skills", response_model=Skill)
+    def register_skill(req: SkillRegister, _: None = Depends(require_admin_api_key)) -> Skill:
+        existing = app.state.store.get_skill(req.skill_id)
+        created_at = existing.get("created_at") if existing else int(time.time())
+        skill = {**req.model_dump(), "created_at": created_at}
+        app.state.store.upsert_skill(skill)
+        return Skill(**skill)
+
+    @app.get("/skills")
+    def list_skills(_: None = Depends(require_admin_api_key)) -> dict[str, Any]:
+        return {"skills": app.state.store.list_skills()}
+
+    @app.post("/bc-authorize", response_model=BackchannelAuthorizeResponse)
+    def backchannel_authorize(
+        req: BackchannelAuthorizeRequest, _: None = Depends(require_internal_api_key)
+    ) -> BackchannelAuthorizeResponse:
+        skill_id, action = _parse_skill_scope(req.scope)
+        skill = app.state.store.get_skill(skill_id)
+        if not skill:
+            # Fail closed: cannot authorize access to an unregistered skill.
+            raise HTTPException(status_code=404, detail="skill_not_registered")
+
+        now = int(time.time())
+        trace_id = req.trace_id or f"trace-ciba-{now}"
+        allowed_client = SETTINGS.client_allowed(req.login_hint)
+        decision, reason = app.state.policy.decide_skill(
+            {
+                "agent": {"sub": req.login_hint},
+                "skill": {"id": skill_id, "tier": skill.get("tier", "guarded")},
+                "action": action,
+                "allowed_client": allowed_client,
+                "ctx": {"binding_message": req.binding_message, "reason": req.reason},
+            }
+        )
+
+        auth_req_id = f"ciba-{uuid.uuid4()}"
+        if decision == "auto":
+            status, decided_by, decided_at = "approved", "policy:auto", now
+        elif decision in ("approve", "approve_human"):
+            status, decided_by, decided_at = "pending", None, None
+        else:
+            status, decided_by, decided_at = "denied", "policy:deny", now
+
+        ciba_request = {
+            "auth_req_id": auth_req_id,
+            "agent_sub": req.login_hint,
+            "skill_id": skill_id,
+            "action": action,
+            "scope": req.scope,
+            "binding_message": req.binding_message,
+            "reason": req.reason,
+            "dpop_jkt": req.dpop_jkt,
+            "trace_id": trace_id,
+            "tier": skill.get("tier", "guarded"),
+            "requires_human": decision == "approve_human",
+            "status": status,
+            "decision": decision,
+            "decision_reason": reason,
+            "decided_by": decided_by,
+            "decided_at": decided_at,
+            "created_at": now,
+            "expires_at": now + SETTINGS.ciba_request_ttl_seconds,
+            "interval": SETTINGS.ciba_poll_interval_seconds,
+            "last_polled_at": 0,
+        }
+        app.state.store.create_ciba_request(ciba_request)
+        _audit(
+            trace_id=trace_id,
+            session_id=auth_req_id,
+            agent_id=req.login_hint,
+            decision="allow" if decision == "auto" else ("deny" if decision == "deny" else "pending"),
+            action=f"skill.{action}",
+            resource=f"skill:{skill_id}",
+            detail={"kind": "ciba_request", "decision": decision, "reason": reason, "tier": skill.get("tier")},
+        )
+        return BackchannelAuthorizeResponse(
+            auth_req_id=auth_req_id,
+            expires_in=SETTINGS.ciba_request_ttl_seconds,
+            interval=SETTINGS.ciba_poll_interval_seconds,
+        )
+
+    def _ciba_error(code: int, error: str) -> JSONResponse:
+        # CIBA/OAuth-style error envelope so polling clients can branch on `error`.
+        return JSONResponse(status_code=code, content={"error": error})
+
+    @app.post("/token")
+    def ciba_token(req: CibaTokenRequest, _: None = Depends(require_internal_api_key)):
+        request = app.state.store.get_ciba_request(req.auth_req_id)
+        if not request:
+            return _ciba_error(400, "invalid_grant")
+
+        now = int(time.time())
+        status = request.get("status")
+
+        # Expire a still-pending request whose deadline passed (fail closed).
+        if status == "pending" and request.get("expires_at", 0) <= now:
+            app.state.store.update_ciba_request(req.auth_req_id, {"status": "expired"})
+            status = "expired"
+
+        if status == "expired":
+            return _ciba_error(400, "expired_token")
+        if status == "denied":
+            return _ciba_error(400, "access_denied")
+        if status == "consumed":
+            # One-time use: a minted CIBA request cannot be replayed for a new token.
+            return _ciba_error(400, "invalid_grant")
+        if status == "pending":
+            interval = int(request.get("interval", SETTINGS.ciba_poll_interval_seconds))
+            last = int(request.get("last_polled_at", 0))
+            app.state.store.update_ciba_request(req.auth_req_id, {"last_polled_at": now})
+            if last and (now - last) < interval:
+                return _ciba_error(400, "slow_down")
+            return _ciba_error(400, "authorization_pending")
+
+        # status == "approved": mint the skill-access token + record the grant.
+        grant_id = f"skill-grant-{uuid.uuid4()}"
+        token, claims = app.state.tokens.mint_skill_access_token(
+            subject=request["agent_sub"],
+            scope=request["scope"],
+            grant_id=grant_id,
+            dpop_jkt=request.get("dpop_jkt"),
+        )
+        skill_grant = {
+            "grant_id": grant_id,
+            "agent_sub": request["agent_sub"],
+            "skill_id": request["skill_id"],
+            "action": request["action"],
+            "scope": request["scope"],
+            "ciba_request_id": req.auth_req_id,
+            "jti": claims["jti"],
+            "issued_at": claims["iat"],
+            "expires_at": claims["exp"],
+            "revoked_at": None,
+        }
+        app.state.store.create_skill_grant(skill_grant)
+        app.state.store.update_ciba_request(
+            req.auth_req_id, {"status": "consumed", "grant_id": grant_id, "consumed_at": now}
+        )
+        _audit(
+            trace_id=request.get("trace_id", req.auth_req_id),
+            session_id=req.auth_req_id,
+            agent_id=request["agent_sub"],
+            grant_id=grant_id,
+            jti=claims["jti"],
+            decision="allow",
+            action=f"skill.{request['action']}",
+            resource=f"skill:{request['skill_id']}",
+            detail={"kind": "ciba_token_issued", "scope": request["scope"]},
+        )
+        return {
+            "access_token": token,
+            "token_type": "Bearer",
+            "expires_in": claims["exp"] - claims["iat"],
+            "scope": request["scope"],
+            "grant_id": grant_id,
+        }
+
+    @app.get("/admin/pending-approvals")
+    def pending_approvals(_: None = Depends(require_admin_api_key)) -> dict[str, Any]:
+        items = app.state.store.list_ciba_requests(status="pending")
+        return {"pending": sorted(items, key=lambda r: r.get("created_at", 0))}
+
+    def _decide_ciba(auth_req_id: str, approve: bool, decided_by: str, reason: str | None):
+        request = app.state.store.get_ciba_request(auth_req_id)
+        if not request:
+            raise HTTPException(status_code=404, detail="ciba_request_not_found")
+        now = int(time.time())
+        if request.get("status") == "pending" and request.get("expires_at", 0) <= now:
+            app.state.store.update_ciba_request(auth_req_id, {"status": "expired"})
+            raise HTTPException(status_code=409, detail="ciba_request_expired")
+        if request.get("status") != "pending":
+            # Only undecided requests can be decided (no override of auto/consumed).
+            raise HTTPException(status_code=409, detail=f"ciba_request_not_pending:{request.get('status')}")
+
+        new_status = "approved" if approve else "denied"
+        updated = app.state.store.update_ciba_request(
+            auth_req_id,
+            {"status": new_status, "decided_by": decided_by, "decided_at": now, "decision_note": reason},
+        )
+        _audit(
+            trace_id=request.get("trace_id", auth_req_id),
+            session_id=auth_req_id,
+            agent_id=request["agent_sub"],
+            decision="allow" if approve else "deny",
+            action=f"skill.{request['action']}",
+            resource=f"skill:{request['skill_id']}",
+            detail={"kind": "ciba_decision", "decided_by": decided_by, "reason": reason},
+        )
+        return {"auth_req_id": auth_req_id, "status": new_status, "decided_by": decided_by}
+
+    @app.post("/admin/approvals/{auth_req_id}/approve")
+    def approve_ciba(
+        auth_req_id: str, req: ApprovalDecisionRequest, _: None = Depends(require_admin_api_key)
+    ) -> dict[str, Any]:
+        return _decide_ciba(auth_req_id, approve=True, decided_by=req.decided_by, reason=req.reason)
+
+    @app.post("/admin/approvals/{auth_req_id}/deny")
+    def deny_ciba(
+        auth_req_id: str, req: ApprovalDecisionRequest, _: None = Depends(require_admin_api_key)
+    ) -> dict[str, Any]:
+        return _decide_ciba(auth_req_id, approve=False, decided_by=req.decided_by, reason=req.reason)
+
+    @app.post("/skill-grants/{grant_id}/revoke")
+    def revoke_skill_grant(grant_id: str, _: None = Depends(require_admin_api_key)) -> dict[str, str]:
+        grant = app.state.store.get_skill_grant(grant_id)
+        if not grant:
+            raise HTTPException(status_code=404, detail="skill_grant_not_found")
+        now = int(time.time())
+        app.state.store.update_skill_grant(grant_id, {"revoked_at": now})
+        # Also block the token's jti at the capability gateway revocation list.
+        if grant.get("jti"):
+            app.state.store.revoke_jti(grant["jti"], int(grant.get("expires_at", now + 3600)))
+        _audit(
+            trace_id=f"trace-revoke-{now}",
+            session_id=grant_id,
+            agent_id=grant.get("agent_sub", "unknown"),
+            grant_id=grant_id,
+            jti=grant.get("jti"),
+            decision="deny",
+            action=f"skill.{grant.get('action', 'read')}",
+            resource=f"skill:{grant.get('skill_id', 'unknown')}",
+            detail={"kind": "skill_grant_revoked"},
+        )
+        return {"status": "revoked"}
+
+    @app.post("/introspect")
+    def introspect(req: IntrospectRequest, _: None = Depends(require_internal_api_key)) -> dict[str, Any]:
+        # RFC 7662-style introspection for the Skill Gateway's revocation check
+        # on fetch (DESIGN.md §8). Returns {"active": false} on any failure.
+        try:
+            claims = app.state.tokens.decode(req.token, audience=SETTINGS.skill_token_audience)
+        except Exception:
+            return {"active": False}
+        if claims.get("token_type") != "skill_access":
+            return {"active": False}
+
+        now = int(time.time())
+        grant_id = claims.get("grant_id")
+        grant = app.state.store.get_skill_grant(grant_id) if grant_id else None
+        active = bool(grant) and grant.get("revoked_at") is None and claims["exp"] > now
+        if app.state.store.is_revoked(claims.get("jti", "")):
+            active = False
+        return {
+            "active": active,
+            "scope": claims.get("scope"),
+            "sub": claims.get("sub"),
+            "aud": claims.get("aud"),
+            "skill_id": grant.get("skill_id") if grant else None,
+            "grant_id": grant_id,
+            "exp": claims.get("exp"),
+            "token_type": "skill_access",
+        }
 
     return app
 

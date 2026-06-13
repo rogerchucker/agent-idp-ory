@@ -72,11 +72,19 @@ When `APP_ENV=production`, these env vars must be set:
 - `/grants`
 - `/grants/revoke`
 - `/audit/events`
+- `/skills` (register/list)
+- `/admin/pending-approvals`
+- `/admin/approvals/{auth_req_id}/approve`
+- `/admin/approvals/{auth_req_id}/deny`
+- `/skill-grants/{grant_id}/revoke`
 
 2. Internal runtime routes require `x-internal-api-key`:
 - `/attest/exchange`
 - `/capabilities/mint`
 - `/gateway/execute`
+- `/bc-authorize` (CIBA back-channel authorize)
+- `/token` (CIBA token poll)
+- `/introspect` (skill-token introspection for the Skill Gateway)
 
 ## Change Guidelines
 1. If updating token claims, keep compatibility with `/Users/raj/ai/agents/agent-idp/JWT.md`.

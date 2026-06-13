@@ -15,6 +15,9 @@ class AppState:
     grants: dict[str, dict[str, Any]]
     revoked_jti: dict[str, int]
     replay_cache: dict[str, int]
+    skills: dict[str, dict[str, Any]]
+    ciba_requests: dict[str, dict[str, Any]]
+    skill_grants: dict[str, dict[str, Any]]
 
 
 class JsonStore:
@@ -27,7 +30,15 @@ class JsonStore:
 
     def _load_state(self) -> AppState:
         if not self.state_file.exists():
-            state = AppState(agents={}, grants={}, revoked_jti={}, replay_cache={})
+            state = AppState(
+                agents={},
+                grants={},
+                revoked_jti={},
+                replay_cache={},
+                skills={},
+                ciba_requests={},
+                skill_grants={},
+            )
             self._persist_state(state)
             return state
 
@@ -37,6 +48,9 @@ class JsonStore:
             grants=raw.get("grants", {}),
             revoked_jti=raw.get("revoked_jti", {}),
             replay_cache=raw.get("replay_cache", {}),
+            skills=raw.get("skills", {}),
+            ciba_requests=raw.get("ciba_requests", {}),
+            skill_grants=raw.get("skill_grants", {}),
         )
 
     def _persist_state(self, state: AppState) -> None:
@@ -45,6 +59,9 @@ class JsonStore:
             "grants": state.grants,
             "revoked_jti": state.revoked_jti,
             "replay_cache": state.replay_cache,
+            "skills": state.skills,
+            "ciba_requests": state.ciba_requests,
+            "skill_grants": state.skill_grants,
         }
         self.state_file.write_text(json.dumps(payload, indent=2, sort_keys=True))
 
@@ -103,6 +120,63 @@ class JsonStore:
         items = [json.loads(line) for line in lines if line.strip()]
         return items[-limit:]
 
+    # ----------------------------------------------------------------- skills
+    def upsert_skill(self, skill: dict[str, Any]) -> dict[str, Any]:
+        with self._lock:
+            self.state.skills[skill["skill_id"]] = skill
+            self._persist_state(self.state)
+            return skill
+
+    def get_skill(self, skill_id: str) -> dict[str, Any] | None:
+        return self.state.skills.get(skill_id)
+
+    def list_skills(self) -> list[dict[str, Any]]:
+        return list(self.state.skills.values())
+
+    # ----------------------------------------------------------- ciba requests
+    def create_ciba_request(self, request: dict[str, Any]) -> dict[str, Any]:
+        with self._lock:
+            self.state.ciba_requests[request["auth_req_id"]] = request
+            self._persist_state(self.state)
+            return request
+
+    def get_ciba_request(self, auth_req_id: str) -> dict[str, Any] | None:
+        return self.state.ciba_requests.get(auth_req_id)
+
+    def update_ciba_request(self, auth_req_id: str, updates: dict[str, Any]) -> dict[str, Any] | None:
+        with self._lock:
+            request = self.state.ciba_requests.get(auth_req_id)
+            if not request:
+                return None
+            request.update(updates)
+            self._persist_state(self.state)
+            return request
+
+    def list_ciba_requests(self, status: str | None = None) -> list[dict[str, Any]]:
+        items = list(self.state.ciba_requests.values())
+        if status is not None:
+            items = [item for item in items if item.get("status") == status]
+        return items
+
+    # ------------------------------------------------------------ skill grants
+    def create_skill_grant(self, grant: dict[str, Any]) -> dict[str, Any]:
+        with self._lock:
+            self.state.skill_grants[grant["grant_id"]] = grant
+            self._persist_state(self.state)
+            return grant
+
+    def get_skill_grant(self, grant_id: str) -> dict[str, Any] | None:
+        return self.state.skill_grants.get(grant_id)
+
+    def update_skill_grant(self, grant_id: str, updates: dict[str, Any]) -> dict[str, Any] | None:
+        with self._lock:
+            grant = self.state.skill_grants.get(grant_id)
+            if not grant:
+                return None
+            grant.update(updates)
+            self._persist_state(self.state)
+            return grant
+
     def cleanup(self, now_ts: int) -> None:
         with self._lock:
             self.state.revoked_jti = {
@@ -114,4 +188,8 @@ class JsonStore:
             for grant in self.state.grants.values():
                 if grant.get("status") != "revoked" and grant.get("expires_at", 0) <= now_ts:
                     grant["status"] = "expired"
+            # Expire still-pending CIBA requests past their deadline (fail closed).
+            for request in self.state.ciba_requests.values():
+                if request.get("status") == "pending" and request.get("expires_at", 0) <= now_ts:
+                    request["status"] = "expired"
             self._persist_state(self.state)

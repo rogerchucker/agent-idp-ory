@@ -136,6 +136,41 @@ class TokenService:
         token = jwt.encode(payload, self._private_key, algorithm="EdDSA", headers={"kid": self.kid, "typ": "JWT"})
         return token, payload
 
+    def mint_skill_access_token(
+        self,
+        *,
+        subject: str,
+        scope: str,
+        grant_id: str,
+        dpop_jkt: str | None = None,
+        audiences: str | list[str] | None = None,
+        ttl_seconds: int | None = None,
+    ) -> tuple[str, dict[str, Any]]:
+        """Mint a short-lived, audience-bound skill-access token (DESIGN.md §7).
+
+        Consumed by the Skill Gateway (PEP), never usable against the cluster API.
+        `scope` is a single `skill:<id>:<action>` string; `aud` is the gateway.
+        Optional `cnf.jkt` carries a DPoP key thumbprint for sender-constraint.
+        """
+        now = int(time.time())
+        exp = now + (ttl_seconds or SETTINGS.skill_token_ttl_seconds)
+        payload: dict[str, Any] = {
+            "iss": SETTINGS.issuer,
+            "sub": subject,
+            "aud": audiences or SETTINGS.skill_token_audience,
+            "jti": str(uuid.uuid4()),
+            "iat": now,
+            "nbf": now,
+            "exp": exp,
+            "scope": scope,
+            "grant_id": grant_id,
+            "token_type": "skill_access",
+        }
+        if dpop_jkt:
+            payload["cnf"] = {"jkt": dpop_jkt}
+        token = jwt.encode(payload, self._private_key, algorithm="EdDSA", headers={"kid": self.kid, "typ": "JWT"})
+        return token, payload
+
     def decode(self, token: str, audience: str | list[str]) -> dict[str, Any]:
         return jwt.decode(
             token,

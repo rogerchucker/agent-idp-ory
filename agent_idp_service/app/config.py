@@ -19,6 +19,17 @@ class Settings:
     capability_token_audience: str = os.getenv("CAPABILITY_TOKEN_AUDIENCE", "tool-gateway")
     agent_token_ttl_seconds: int = int(os.getenv("AGENT_TOKEN_TTL_SECONDS", "900"))
     capability_token_ttl_seconds: int = int(os.getenv("CAPABILITY_TOKEN_TTL_SECONDS", "300"))
+    # Skill-access (CIBA) settings — Authorization Server for the Skill Gateway PEP.
+    # Audience must match the gateway's GATEWAY_AUDIENCE (default "skill-gateway").
+    skill_token_audience: str = os.getenv("SKILL_TOKEN_AUDIENCE", "skill-gateway")
+    skill_token_ttl_seconds: int = int(os.getenv("SKILL_TOKEN_TTL_SECONDS", "600"))
+    ciba_request_ttl_seconds: int = int(os.getenv("CIBA_REQUEST_TTL_SECONDS", "300"))
+    ciba_poll_interval_seconds: int = int(os.getenv("CIBA_POLL_INTERVAL_SECONDS", "5"))
+    # Default tier applied to a newly registered skill (deny-by-default → "guarded").
+    skill_default_tier: str = os.getenv("SKILL_DEFAULT_TIER", "guarded")
+    # Comma-separated allow-list of agent subjects (ServiceAccount identities) permitted
+    # to request guarded/read-only skills. Empty == deny all (fail closed). "*" == allow any.
+    skill_client_allowlist: str = os.getenv("SKILL_CLIENT_ALLOWLIST", "")
     opa_url: str = os.getenv("OPA_URL", "")
     database_url: str = os.getenv("DATABASE_URL", "")
     admin_api_key: str = os.getenv("ADMIN_API_KEY", "")
@@ -30,6 +41,13 @@ class Settings:
     @property
     def is_production(self) -> bool:
         return self.app_env.lower() == "production"
+
+    def skill_allowlist(self) -> set[str]:
+        return {item.strip() for item in self.skill_client_allowlist.split(",") if item.strip()}
+
+    def client_allowed(self, subject: str) -> bool:
+        allow = self.skill_allowlist()
+        return "*" in allow or subject in allow
 
     def validate(self) -> None:
         if self.is_production:

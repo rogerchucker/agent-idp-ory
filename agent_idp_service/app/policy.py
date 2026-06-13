@@ -53,3 +53,51 @@ class PolicyEngine:
             return False, "step_up_required"
 
         return True, "allowed"
+
+    def decide_skill(self, input_doc: dict[str, Any]) -> tuple[str, str]:
+        """Decide how a skill-access request is authorized (DESIGN.md §5, §9).
+
+        Returns one of: "auto" (auto-grant now), "approve" (approver agent),
+        "approve_human" (approver + human-in-the-loop), "deny". Defaults to OPA
+        (`skill/authz/decision`) when configured, else a deterministic local
+        policy that fails closed.
+        """
+        if self.opa_url:
+            try:
+                with httpx.Client(timeout=2.0) as client:
+                    resp = client.post(
+                        f"{self.opa_url}/v1/data/skill/authz/decision",
+                        json={"input": input_doc},
+                    )
+                    resp.raise_for_status()
+                    result = resp.json().get("result")
+                    if isinstance(result, dict):
+                        decision = str(result.get("decision", "deny"))
+                        reason = result.get("reason", "opa_decision")
+                        return decision, reason
+                    if isinstance(result, str) and result:
+                        return result, "opa_decision"
+            except Exception:
+                # Fall through to local policy when OPA is unavailable (fail closed below).
+                pass
+
+        return self._local_skill_policy(input_doc)
+
+    @staticmethod
+    def _local_skill_policy(input_doc: dict[str, Any]) -> tuple[str, str]:
+        tier = input_doc.get("skill", {}).get("tier", "guarded")
+        allowed_client = bool(input_doc.get("allowed_client", False))
+
+        # Public skills are open regardless of the client allow-list.
+        if tier == "public":
+            return "auto", "public_skill"
+        # Every other tier requires an allow-listed client (deny-by-default).
+        if not allowed_client:
+            return "deny", "client_not_allowed"
+        if tier == "read-only":
+            return "auto", "read_only_auto_grant"
+        if tier == "guarded":
+            return "approve", "guarded_requires_approval"
+        if tier == "restricted":
+            return "approve_human", "restricted_requires_human"
+        return "deny", "unknown_tier"
