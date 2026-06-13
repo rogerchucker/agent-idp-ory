@@ -22,7 +22,7 @@ spec:
         runAsNonRoot: false
       containers:
         - name: agent-idp
-          image: registry.digitalocean.com/raj-agent-idp/agent-idp:0.2.0
+          image: registry.digitalocean.com/raj-agent-idp/agent-idp:0.3.0
           imagePullPolicy: IfNotPresent
           ports:
             - containerPort: 7001
@@ -34,6 +34,13 @@ spec:
               value: INFO
             - name: AGENT_IDP_ISSUER
               value: https://idp.agent-idp.svc.cluster.local
+            # Skill access control (CIBA) — must match the Skill Gateway config.
+            - name: SKILL_TOKEN_AUDIENCE
+              value: skill-gateway
+            # Allow-list of agent ServiceAccount subjects permitted to request skills
+            # (empty == deny all). Manage operationally as the requester fleet grows.
+            - name: SKILL_CLIENT_ALLOWLIST
+              value: system:serviceaccount:agent-requester:requester
             - name: DATABASE_URL
               valueFrom:
                 secretKeyRef:
