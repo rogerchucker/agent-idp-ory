@@ -20,6 +20,7 @@ from .models import (
     BackchannelAuthorizeResponse,
     CapabilityMintRequest,
     CibaTokenRequest,
+    CloneAgentRequest,
     ExecuteRequest,
     Grant,
     GrantCreate,
@@ -39,8 +40,11 @@ logging.basicConfig(level=getattr(logging, SETTINGS.log_level.upper(), logging.I
 class StoreProtocol(Protocol):
     def upsert_agent(self, agent: dict[str, Any]) -> dict[str, Any]: ...
     def get_agent(self, agent_id: str) -> dict[str, Any] | None: ...
+    def list_agents(self) -> list[dict[str, Any]]: ...
+    def delete_agent(self, agent_id: str) -> bool: ...
     def create_grant(self, grant: dict[str, Any]) -> dict[str, Any]: ...
     def get_grant(self, grant_id: str) -> dict[str, Any] | None: ...
+    def list_grants(self) -> list[dict[str, Any]]: ...
     def update_grant(self, grant_id: str, updates: dict[str, Any]) -> dict[str, Any] | None: ...
     def revoke_jti(self, jti: str, expires_at: int) -> None: ...
     def is_revoked(self, jti: str) -> bool: ...
@@ -60,6 +64,7 @@ class StoreProtocol(Protocol):
     def list_ciba_requests(self, status: str | None = None) -> list[dict[str, Any]]: ...
     def create_skill_grant(self, grant: dict[str, Any]) -> dict[str, Any]: ...
     def get_skill_grant(self, grant_id: str) -> dict[str, Any] | None: ...
+    def list_skill_grants(self) -> list[dict[str, Any]]: ...
     def update_skill_grant(self, grant_id: str, updates: dict[str, Any]) -> dict[str, Any] | None: ...
 
 
@@ -122,6 +127,18 @@ def create_app(
         if att.kind == "spire":
             return f"agent-runtime:spire:{att.spiffe_id}"
         return f"agent-runtime:cloud:{att.cluster}"
+
+    def _binding_subjects(agent: dict[str, Any]) -> set[str]:
+        """Map an agent's runtime bindings to the skill-access subjects (CIBA
+        login_hint identities) used by its workloads, so a delete can revoke the
+        agent's skill grants."""
+        subjects: set[str] = set()
+        for binding in agent.get("runtime_bindings", []) or []:
+            if binding.get("kind") == "k8s" and binding.get("namespace") and binding.get("service_account"):
+                subjects.add(f"system:serviceaccount:{binding['namespace']}:{binding['service_account']}")
+            elif binding.get("kind") == "spire" and binding.get("spiffe_id"):
+                subjects.add(binding["spiffe_id"])
+        return subjects
 
     def _audit(
         *,
@@ -191,12 +208,133 @@ def create_app(
     def upsert_agent(agent: Agent, _: None = Depends(require_admin_api_key)) -> Agent:
         return Agent(**app.state.store.upsert_agent(agent.model_dump()))
 
+    @app.get("/agents")
+    def list_agents(
+        tenant: str | None = Query(default=None),
+        status: str | None = Query(default=None),
+        _: None = Depends(require_admin_api_key),
+    ) -> dict[str, Any]:
+        agents = app.state.store.list_agents()
+        if tenant:
+            agents = [a for a in agents if a.get("tenant") == tenant]
+        if status:
+            agents = [a for a in agents if a.get("status") == status]
+        return {"agents": agents}
+
     @app.get("/agents/{agent_id}", response_model=Agent)
     def get_agent(agent_id: str, _: None = Depends(require_admin_api_key)) -> Agent:
         item = app.state.store.get_agent(agent_id)
         if not item:
             raise HTTPException(status_code=404, detail="agent_not_found")
         return Agent(**item)
+
+    @app.post("/agents/{agent_id}/clone", response_model=Agent, status_code=201)
+    def clone_agent(agent_id: str, req: CloneAgentRequest, _: None = Depends(require_admin_api_key)) -> Agent:
+        source = app.state.store.get_agent(agent_id)
+        if not source:
+            raise HTTPException(status_code=404, detail="agent_not_found")
+        if app.state.store.get_agent(req.new_agent_id):
+            # Never silently overwrite — a clone must be a fresh identity.
+            raise HTTPException(status_code=409, detail="agent_already_exists")
+
+        clone = {
+            "agent_id": req.new_agent_id,
+            "tenant": source["tenant"],
+            "owner_principal": req.owner_principal or source["owner_principal"],
+            "self_identified_owner": req.self_identified_owner or source.get("self_identified_owner"),
+            "framework": source.get("framework"),
+            "target_application": source.get("target_application"),
+            "trust_level": source["trust_level"],
+            "allowed_envs": list(source.get("allowed_envs", [])),
+            # Independent by default: the clone gets NO runtime bindings and must be
+            # bound to its own workload identity before it can attest. clone_bindings
+            # makes it a replica that shares the source's runtime identity.
+            "runtime_bindings": list(source.get("runtime_bindings", [])) if req.clone_bindings else [],
+            "status": "active",
+        }
+        saved = app.state.store.upsert_agent(Agent(**clone).model_dump())
+        now = int(time.time())
+        _audit(
+            trace_id=f"trace-clone-{now}",
+            session_id=f"clone-{req.new_agent_id}",
+            agent_id=req.new_agent_id,
+            decision="allow",
+            action="agent.clone",
+            resource=f"agent:{req.new_agent_id}",
+            detail={"kind": "agent_cloned", "source_agent_id": agent_id, "clone_bindings": req.clone_bindings},
+        )
+        return Agent(**saved)
+
+    @app.delete("/agents/{agent_id}")
+    def delete_agent(
+        agent_id: str,
+        hard: bool = Query(default=False),
+        _: None = Depends(require_admin_api_key),
+    ) -> dict[str, Any]:
+        agent = app.state.store.get_agent(agent_id)
+        if not agent:
+            raise HTTPException(status_code=404, detail="agent_not_found")
+        now = int(time.time())
+
+        # 1. Revoke active grants → blocks new capability mints (policy denies a
+        #    grant whose status != "approved").
+        revoked_grants = 0
+        for grant in app.state.store.list_grants():
+            if grant.get("agent_id") == agent_id and grant.get("status") not in ("revoked", "expired"):
+                app.state.store.update_grant(grant["grant_id"], {"status": "revoked"})
+                revoked_grants += 1
+
+        # 2. Deny-list tokens already minted for this agent so in-flight
+        #    agent-access/capability tokens are rejected before their TTL elapses.
+        horizon = now + max(SETTINGS.agent_token_ttl_seconds, SETTINGS.capability_token_ttl_seconds)
+        denied_jti = 0
+        seen_jti: set[str] = set()
+        for event in app.state.store.list_audit(limit=1000):
+            jti = event.get("jti")
+            if event.get("agent_id") == agent_id and jti and jti not in seen_jti:
+                app.state.store.revoke_jti(jti, horizon)
+                seen_jti.add(jti)
+                denied_jti += 1
+
+        # 3. Revoke skill-grants tied to this agent's runtime service accounts.
+        subjects = _binding_subjects(agent)
+        revoked_skill = 0
+        for sg in app.state.store.list_skill_grants():
+            if sg.get("agent_sub") in subjects and sg.get("revoked_at") is None:
+                app.state.store.update_skill_grant(sg["grant_id"], {"revoked_at": now})
+                if sg.get("jti"):
+                    app.state.store.revoke_jti(sg["jti"], int(sg.get("expires_at", horizon)))
+                revoked_skill += 1
+
+        # 4. Soft-delete (disable + clear bindings, default) or hard-delete the row.
+        if hard:
+            app.state.store.delete_agent(agent_id)
+        else:
+            app.state.store.upsert_agent({**agent, "status": "disabled", "runtime_bindings": []})
+
+        _audit(
+            trace_id=f"trace-delete-{now}",
+            session_id=f"delete-{agent_id}",
+            agent_id=agent_id,
+            decision="allow",
+            action="agent.delete",
+            resource=f"agent:{agent_id}",
+            detail={
+                "kind": "agent_deleted",
+                "hard": hard,
+                "revoked_grants": revoked_grants,
+                "denied_jti": denied_jti,
+                "revoked_skill_grants": revoked_skill,
+            },
+        )
+        return {
+            "status": "deleted",
+            "agent_id": agent_id,
+            "hard": hard,
+            "revoked_grants": revoked_grants,
+            "denied_jti": denied_jti,
+            "revoked_skill_grants": revoked_skill,
+        }
 
     @app.post("/attest/exchange")
     def attest_exchange(att: AttestationInput, _: None = Depends(require_internal_api_key)) -> dict[str, Any]:
@@ -318,6 +456,10 @@ def create_app(
             raise HTTPException(status_code=401, detail="wrong_token_type")
 
         agent_id = access_claims["sub"].replace("agent:", "", 1)
+        minting_agent = app.state.store.get_agent(agent_id)
+        if not minting_agent or minting_agent.get("status") != "active":
+            # A deleted/disabled agent cannot mint, even holding an in-flight access token.
+            raise HTTPException(status_code=403, detail="agent_disabled")
         grant = app.state.store.get_grant(req.grant_id)
         if not grant:
             raise HTTPException(status_code=404, detail="grant_not_found")

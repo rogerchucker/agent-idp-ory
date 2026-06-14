@@ -26,6 +26,18 @@ class Agent(BaseModel):
     status: Literal["active", "disabled"] = "active"
 
 
+class CloneAgentRequest(BaseModel):
+    # Fork an existing agent's configuration into a brand-new identity. The clone
+    # never inherits credentials, grants, tokens, or audit history. By default it
+    # is "independent" — runtime_bindings are NOT copied, so the clone must be
+    # bound to its own workload identity before it can attest. Set clone_bindings
+    # to make it a replica that shares the source's runtime identity.
+    new_agent_id: str
+    owner_principal: str | None = None
+    self_identified_owner: str | None = None
+    clone_bindings: bool = False
+
+
 class AttestationInput(BaseModel):
     kind: Literal["k8s", "spire", "cloud"] = "k8s"
     cluster: str

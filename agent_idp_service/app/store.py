@@ -74,6 +74,17 @@ class JsonStore:
     def get_agent(self, agent_id: str) -> dict[str, Any] | None:
         return self.state.agents.get(agent_id)
 
+    def list_agents(self) -> list[dict[str, Any]]:
+        return list(self.state.agents.values())
+
+    def delete_agent(self, agent_id: str) -> bool:
+        with self._lock:
+            if agent_id not in self.state.agents:
+                return False
+            del self.state.agents[agent_id]
+            self._persist_state(self.state)
+            return True
+
     def create_grant(self, grant: dict[str, Any]) -> dict[str, Any]:
         with self._lock:
             self.state.grants[grant["grant_id"]] = grant
@@ -82,6 +93,9 @@ class JsonStore:
 
     def get_grant(self, grant_id: str) -> dict[str, Any] | None:
         return self.state.grants.get(grant_id)
+
+    def list_grants(self) -> list[dict[str, Any]]:
+        return list(self.state.grants.values())
 
     def update_grant(self, grant_id: str, updates: dict[str, Any]) -> dict[str, Any] | None:
         with self._lock:
@@ -175,6 +189,9 @@ class JsonStore:
 
     def get_skill_grant(self, grant_id: str) -> dict[str, Any] | None:
         return self.state.skill_grants.get(grant_id)
+
+    def list_skill_grants(self) -> list[dict[str, Any]]:
+        return list(self.state.skill_grants.values())
 
     def update_skill_grant(self, grant_id: str, updates: dict[str, Any]) -> dict[str, Any] | None:
         with self._lock:

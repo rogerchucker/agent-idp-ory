@@ -89,6 +89,20 @@ class SqlStore:
             row = db.get(AgentRow, agent_id)
             return self._load(row.payload) if row else None
 
+    def list_agents(self) -> list[dict[str, Any]]:
+        with self.session_local() as db:
+            rows = db.execute(select(AgentRow)).scalars().all()
+            return [self._load(row.payload) for row in rows]
+
+    def delete_agent(self, agent_id: str) -> bool:
+        with self.session_local() as db:
+            row = db.get(AgentRow, agent_id)
+            if not row:
+                return False
+            db.delete(row)
+            db.commit()
+            return True
+
     def create_grant(self, grant: dict[str, Any]) -> dict[str, Any]:
         with self.session_local() as db:
             row = GrantRow(grant_id=grant["grant_id"], payload=self._dump(grant))
@@ -100,6 +114,11 @@ class SqlStore:
         with self.session_local() as db:
             row = db.get(GrantRow, grant_id)
             return self._load(row.payload) if row else None
+
+    def list_grants(self) -> list[dict[str, Any]]:
+        with self.session_local() as db:
+            rows = db.execute(select(GrantRow)).scalars().all()
+            return [self._load(row.payload) for row in rows]
 
     def update_grant(self, grant_id: str, updates: dict[str, Any]) -> dict[str, Any] | None:
         with self.session_local() as db:
@@ -216,6 +235,11 @@ class SqlStore:
         with self.session_local() as db:
             row = db.get(SkillGrantRow, grant_id)
             return self._load(row.payload) if row else None
+
+    def list_skill_grants(self) -> list[dict[str, Any]]:
+        with self.session_local() as db:
+            rows = db.execute(select(SkillGrantRow)).scalars().all()
+            return [self._load(row.payload) for row in rows]
 
     def update_skill_grant(self, grant_id: str, updates: dict[str, Any]) -> dict[str, Any] | None:
         with self.session_local() as db:
